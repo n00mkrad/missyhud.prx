@@ -15,5 +15,6 @@ typedef struct {
 } GuiComponent;
 
 void executeGuiThread(SceSize args, void *argp);
+void updateHudText(void);
 
 #endif

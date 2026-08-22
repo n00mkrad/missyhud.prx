@@ -5,6 +5,7 @@
 
 #include "utils.h"
 #include "worker.h"
+#include "gui.h"
 #include "globals.h"
 
 static u8 lastCpuUsage = 0;
@@ -80,6 +81,8 @@ int workerThread(unsigned int args, void *argp) {
                 globals.cpuUsage = getCpuUsage(currentTime, lastTime);
                 lastTime = currentTime;
             }
+
+            updateHudText();
         }
         sceDisplayWaitVblankStart();
     }

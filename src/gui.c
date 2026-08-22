@@ -15,70 +15,74 @@
 int (*_sceDisplaySetFrameBufferInternal)(int pri, void* topaddr,
     int bufferwidth, int pixelformat, int sync);
 
+static void drawHud(const BlitSurface *surface);
+static char cpuMessage[38];
+static char powerMessage[40];
+static char memoryMessage[16];
+static char fpsMessage[9];
+
 int sceDisplaySetFrameBufferInternalHook(int pri, void* topaddr,
     int bufferwidth, int pixelformat, int sync) {
     globals.fpsCounter++;
+
+    if (globals.show && topaddr != NULL && bufferwidth > 0) {
+        BlitSurface surface = {topaddr, bufferwidth, pixelformat};
+        // Render before the display system starts using this buffer.
+        drawHud(&surface);
+    }
+
     return _sceDisplaySetFrameBufferInternal(pri, topaddr, bufferwidth,
         pixelformat, sync);
 }
 
-void printCpuIndicators(GuiComponent cpu) {
-    char msg[38];
-    sprintf(msg, "CPU: %u%% (%lu/%lu MHz)", globals.cpuUsage,
-        globals.cpuClockFrequency, globals.busClockFrequency);
-    blit_string(cpu.x, cpu.y, msg, FG_COLOR, BG_COLOR);
-}
+void updateHudText(void) {
+    const char *batteryLevel;
 
-void printPowerIndicators(GuiComponent power) {
+    // Build all HUD messages outside the presentation hook.
+    snprintf(cpuMessage, sizeof(cpuMessage), "CPU: %u%% (%lu/%lu MHz)", globals.cpuUsage,
+        globals.cpuClockFrequency, globals.busClockFrequency);
     if (!(globals.isBatteryExist)) {
-        blit_string(power.x, power.y, "Power: No battery", FG_COLOR, BG_COLOR);
-        return;
+        snprintf(powerMessage, sizeof(powerMessage), "Power: No battery");
+    }
+    else if (isPSPGo()) {
+        if (globals.batteryLifePercent >= 60) {
+            batteryLevel = "High";
+        }
+        else if (globals.batteryLifePercent >= 30) {
+            batteryLevel = "Medium";
+        }
+        else {
+            batteryLevel = "Low";
+        }
+
+        snprintf(powerMessage, sizeof(powerMessage), "Power: %s%s", batteryLevel,
+            globals.isBatteryCharging ? " (charging...)" : "");
     }
     else {
-        char batteryLifePercentBuffer[18];
-
-        if (isPSPGo()) {
-            if (globals.batteryLifePercent >= 60) {
-                strcpy(batteryLifePercentBuffer, "High");
-            }
-            else if (globals.batteryLifePercent >= 30) {
-                strcpy(batteryLifePercentBuffer, "Medium");
-            }
-            else {
-                strcpy(batteryLifePercentBuffer, "Low");
-            }
-        }
-        else {
-            sprintf(batteryLifePercentBuffer, "%u%% (%u mins)",
-                globals.batteryLifePercent, globals.batteryLifeTime);
-        }
-
-        if (globals.isBatteryCharging) {
-            char percentMsgCharging[22];
-            sprintf(percentMsgCharging, "Power: %s (charging...)",
-                batteryLifePercentBuffer);
-            blit_string(power.x, power.y, percentMsgCharging, FG_COLOR,
-                BG_COLOR);
-        }
-        else {
-            char percentMsgMinutes[8];
-            sprintf(percentMsgMinutes, "Power: %s", batteryLifePercentBuffer);
-            blit_string(power.x, power.y, percentMsgMinutes, FG_COLOR,
-                BG_COLOR);
-        }
+        snprintf(powerMessage, sizeof(powerMessage), "Power: %u%% (%u mins)%s",
+            globals.batteryLifePercent, globals.batteryLifeTime,
+            globals.isBatteryCharging ? " (charging...)" : "");
     }
+
+    snprintf(memoryMessage, sizeof(memoryMessage), "RAM: %u/%u MB", globals.usedMemory,
+        globals.totalMemory);
+    snprintf(fpsMessage, sizeof(fpsMessage), "FPS: %u", globals.fps);
 }
 
-void printMemoryUsage(GuiComponent memory) {
-    char msg[16];
-    sprintf(msg, "RAM: %u/%u MB", globals.usedMemory, globals.totalMemory);
-    blit_string(memory.x, memory.y, msg, FG_COLOR, BG_COLOR);
+void printCpuIndicators(const BlitSurface *surface, GuiComponent cpu) {
+    blit_string(surface, cpu.x, cpu.y, cpuMessage, FG_COLOR, BG_COLOR);
 }
 
-void printFps(GuiComponent fps) {
-    char msg[9];
-    sprintf(msg, "FPS: %u", globals.fps);
-    blit_string(fps.x, fps.y, msg, FG_COLOR, BG_COLOR);
+void printPowerIndicators(const BlitSurface *surface, GuiComponent power) {
+    blit_string(surface, power.x, power.y, powerMessage, FG_COLOR, BG_COLOR);
+}
+
+void printMemoryUsage(const BlitSurface *surface, GuiComponent memory) {
+    blit_string(surface, memory.x, memory.y, memoryMessage, FG_COLOR, BG_COLOR);
+}
+
+void printFps(const BlitSurface *surface, GuiComponent fps) {
+    blit_string(surface, fps.x, fps.y, fpsMessage, FG_COLOR, BG_COLOR);
 }
 
 void setPositions(GuiComponent* cpu, GuiComponent* power, GuiComponent* memory,
@@ -150,27 +154,22 @@ void setPositions(GuiComponent* cpu, GuiComponent* power, GuiComponent* memory,
     }
 }
 
+static void drawHud(const BlitSurface *surface) {
+    GuiComponent cpu, power, memory, fps;
+
+    setPositions(&cpu, &power, &memory, &fps);
+    printCpuIndicators(surface, cpu);
+    printPowerIndicators(surface, power);
+    printMemoryUsage(surface, memory);
+    printFps(surface, fps);
+}
+
 int guiThread(unsigned int args, void* argp) {
     sceKernelDelayThread(ONE_SECOND);
 
     globals.show = 1;
     globals.guiPosition = 0;
 
-    GuiComponent cpu, power, memory, fps;
-
-    while (globals.active) {
-        sceKernelDelayThreadCB(200);
-
-        setPositions(&cpu, &power, &memory, &fps);
-
-        if (globals.show) {
-            printCpuIndicators(cpu);
-            printPowerIndicators(power);
-            printMemoryUsage(memory);
-            printFps(fps);
-        }
-        sceDisplayWaitVblankStart();
-    }
     sceKernelExitDeleteThread(0);
     return 0;
 }

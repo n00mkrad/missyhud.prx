@@ -20,9 +20,10 @@
 #include <psptypes.h>
 #include <pspdisplay.h>
 
+#include "blit.h"
+
 #define PSP_SCREEN_WIDTH 480
 #define PSP_SCREEN_HEIGHT 272
-#define PSP_LINE_SIZE 512
 
 static int X = 0, Y = 0;
 static int MX=68, MY=34;
@@ -30,6 +31,7 @@ static u32 bg_col = 0, fg_col = 0xFFFFFFFF;
 static void* g_vram_base = (u32 *) 0x04000000;
 static int g_vram_offset = 0;
 static int g_vram_mode = PSP_DISPLAY_PIXEL_FORMAT_8888;
+static int g_vram_stride = 512;
 static int init = 0;
 
 extern u8 msx[];
@@ -54,32 +56,24 @@ int pspDebugScreenPrintData(const char *buff, int size);
 /////////////////////////////////////////////////////////////////////////////
 // blit text
 /////////////////////////////////////////////////////////////////////////////
-int blit_string(int sx,int sy,const char *msg,int fg_col,int bg_col)
+int blit_string(const BlitSurface *surface, int sx,int sy,const char *msg,int fg_col,int bg_col)
 {
-    int pwidth, pheight, bufferwidth, pixelformat, unk;
-    unsigned int* vram32;
     int size;
-    sceDisplayGetMode(&unk, &pwidth, &pheight);
-    sceDisplayGetFrameBuf((void*)&vram32, &bufferwidth, &pixelformat, unk);
 
-    if((bufferwidth == 0) || (vram32 == 0))
+    if (surface == NULL || surface->base == NULL || surface->stride <= 0)
         return 0;
 
     init = 1;
-    pspDebugScreenSetColorMode(pixelformat);
+    pspDebugScreenSetColorMode(surface->pixelFormat);
     pspDebugScreenSetOffset(0);
-    pspDebugScreenSetBase((void*)vram32);
+    pspDebugScreenSetBase(surface->base);
+    g_vram_stride = surface->stride;
 
     pspDebugScreenSetBackColor(bg_col);
     pspDebugScreenSetTextColor(fg_col);
     pspDebugScreenSetXY(sx, sy);
     size = strlen(msg);
     return pspDebugScreenPrintData(msg, (size >= MX) ? (MX-1) : size); //restrict to the maximum x value
-}
-int blit_string_ctr(int sy,const char *msg,int fg_col,int bg_col)
-{
-    int sx = 480/2-strlen(msg);
-    return blit_string(sx,sy,msg,fg_col,bg_col);
 }
 
 static u16 convert_8888_to_565(u32 color)
@@ -184,7 +178,7 @@ static void debug_put_char_32(int x, int y, u32 color, u32 bgc, u8 ch)
 
    vram = g_vram_base;
    vram += (g_vram_offset >> 2) + x;
-   vram += (y * PSP_LINE_SIZE);
+   vram += (y * g_vram_stride);
    
    font = &msx[ (int)ch * 8];
    for (i=l=0; i < 8; i++, l+= 8, font++)
@@ -199,7 +193,7 @@ static void debug_put_char_32(int x, int y, u32 color, u32 bgc, u8 ch)
 
           *vram_ptr++ = pixel; 
     }
-      vram += PSP_LINE_SIZE;
+      vram += g_vram_stride;
    }
 }
 
@@ -218,7 +212,7 @@ static void debug_put_char_16(int x, int y, u16 color, u16 bgc, u8 ch)
 
    vram = g_vram_base;
    vram += (g_vram_offset >> 1) + x;
-   vram += (y * PSP_LINE_SIZE);
+   vram += (y * g_vram_stride);
    
    font = &msx[ (int)ch * 8];
    for (i=l=0; i < 8; i++, l+= 8, font++)
@@ -233,7 +227,7 @@ static void debug_put_char_16(int x, int y, u16 color, u16 bgc, u8 ch)
 
           *vram_ptr++ = pixel; 
     }
-      vram += PSP_LINE_SIZE;
+      vram += g_vram_stride;
    }
 }
 
