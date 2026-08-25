@@ -4,6 +4,8 @@
 
 #include "globals.h"
 
+#define CONTROL_POLL_INTERVAL (ONE_SECOND / 10)
+
 int cyclePositionsThread(unsigned int args, void *argp) {
     sceKernelDelayThread(ONE_SECOND);
 
@@ -34,22 +36,32 @@ int cyclePositionsThread(unsigned int args, void *argp) {
 }
 
 int hideGuiThread(unsigned int args, void *argp) {
-    sceKernelDelayThread(ONE_SECOND);
-
     SceCtrlData pad;
+    u32 heldDuration = 0;
+    int toggledForHold = 0;
     sceCtrlSetSamplingCycle(0);
-	sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
+    sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
     while (globals.active) {
-        sceKernelDelayThread(ONE_SECOND);
-        sceCtrlReadBufferPositive(&pad, 1);
+        int shortcutHeld;
 
-        if (pad.Buttons != 0) {
-            if (pad.Buttons & PSP_CTRL_LTRIGGER
-                && pad.Buttons & PSP_CTRL_RTRIGGER
-                && pad.Buttons & PSP_CTRL_START) {
-                globals.show = !(globals.show);
+        sceKernelDelayThread(CONTROL_POLL_INTERVAL);
+        sceCtrlReadBufferPositive(&pad, 1);
+        shortcutHeld = (pad.Buttons & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_START))
+            == (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_START);
+
+        if (shortcutHeld) {
+            if (heldDuration < ONE_SECOND) {
+                heldDuration += CONTROL_POLL_INTERVAL;
             }
+            if (!toggledForHold && heldDuration >= ONE_SECOND) {
+                globals.show = !(globals.show);
+                toggledForHold = 1;
+            }
+        }
+        else {
+            heldDuration = 0;
+            toggledForHold = 0;
         }
         sceDisplayWaitVblankStart();
     }

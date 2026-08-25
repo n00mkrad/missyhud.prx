@@ -1,5 +1,4 @@
 #include <psppower.h>
-#include <pspdisplay.h>
 #include <pspthreadman.h>
 #include <pspsysmem_kernel.h>
 
@@ -56,7 +55,7 @@ int workerThread(unsigned int args, void *argp) {
     globals.totalMemory = sceKernelGetModel() == 0 ? FAT_RAM : SLIM_RAM;
 
     while (globals.active) {
-        sceKernelDelayThreadCB(200);
+        sceKernelDelayThreadCB(200000);
 
         if (globals.show) {
             globals.usedMemory = globals.totalMemory - (u8)(sceKernelTotalFreeMemSize() >> 20);
@@ -84,7 +83,6 @@ int workerThread(unsigned int args, void *argp) {
 
             updateHudText();
         }
-        sceDisplayWaitVblankStart();
     }
     sceKernelExitDeleteThread(0);
     return 0;
@@ -92,7 +90,7 @@ int workerThread(unsigned int args, void *argp) {
 
 void executeWorkerThread(SceSize args, void *argp) {
     int thid = sceKernelCreateThread("missyhud_worker_thread",
-        workerThread, 0x10, 0x200, 0, NULL);
+        workerThread, 0x10, 0x400, 0, NULL);
 
     if (thid >= 0) {
         sceKernelStartThread(thid, args, argp);

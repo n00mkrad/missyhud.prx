@@ -4,6 +4,8 @@
 typedef struct {
     void *base;
     int stride;
+    int width;
+    int height;
     int pixelFormat;
 } BlitSurface;
 

@@ -1,9 +1,10 @@
 #include <stdio.h>
+#include <string.h>
 
 #include <pspdisplay.h>
-#include <pspthreadman.h>
 #include <pspdisplay_kernel.h>
-#include <string.h>
+#include <pspkernel.h>
+#include <pspthreadman.h>
 
 #include "include/blit.h"
 #include "include/hook.h"
@@ -12,21 +13,48 @@
 #include "utils.h"
 #include "globals.h"
 
+#define HUD_SCREEN_WIDTH 480
+#define HUD_SCREEN_HEIGHT 272
+#define HUD_TEXT_SLOTS 3
+#define HUD_FALLBACK_VBLANKS 30
+
+typedef struct {
+    char cpu[38];
+    char power[40];
+    char memory[16];
+    char fps[9];
+    u8 readers;
+    u8 writing;
+} HudText;
+
 int (*_sceDisplaySetFrameBufferInternal)(int pri, void* topaddr,
     int bufferwidth, int pixelformat, int sync);
 
+static HudText hudText[HUD_TEXT_SLOTS];
+static volatile u8 publishedHudText = 0;
+static volatile u32 presentationSequence = 0;
+
 static void drawHud(const BlitSurface *surface);
-static char cpuMessage[38];
-static char powerMessage[40];
-static char memoryMessage[16];
-static char fpsMessage[9];
+static int makeBlitSurface(BlitSurface *surface, void *base, int stride, int pixelFormat);
+static int isSupportedPixelFormat(int pixelFormat);
+static int surfacesMatch(const BlitSurface *first, const BlitSurface *second);
+static void drawFallbackSurfaces(void);
+static HudText *acquireHudText(void);
+static void releaseHudText(HudText *text);
+static HudText *reserveHudText(void);
+static void publishHudText(HudText *text);
+static int getHorizontalPosition(int alignment, int columns, const char *message);
+static void setPositions(const BlitSurface *surface, const HudText *text, GuiComponent *cpu, GuiComponent *power, GuiComponent *memory,
+    GuiComponent *fps);
 
 int sceDisplaySetFrameBufferInternalHook(int pri, void* topaddr,
     int bufferwidth, int pixelformat, int sync) {
-    globals.fpsCounter++;
+    BlitSurface surface;
 
-    if (globals.show && topaddr != NULL && bufferwidth > 0) {
-        BlitSurface surface = {topaddr, bufferwidth, pixelformat};
+    globals.fpsCounter++;
+    presentationSequence++;
+
+    if (globals.show && makeBlitSurface(&surface, topaddr, bufferwidth, pixelformat)) {
         // Render before the display system starts using this buffer.
         drawHud(&surface);
     }
@@ -37,12 +65,17 @@ int sceDisplaySetFrameBufferInternalHook(int pri, void* topaddr,
 
 void updateHudText(void) {
     const char *batteryLevel;
+    HudText *text = reserveHudText();
+
+    if (text == NULL) {
+        return;
+    }
 
     // Build all HUD messages outside the presentation hook.
-    snprintf(cpuMessage, sizeof(cpuMessage), "CPU: %u%% (%lu/%lu MHz)", globals.cpuUsage,
+    snprintf(text->cpu, sizeof(text->cpu), "CPU: %u%% (%lu/%lu MHz)", globals.cpuUsage,
         globals.cpuClockFrequency, globals.busClockFrequency);
     if (!(globals.isBatteryExist)) {
-        snprintf(powerMessage, sizeof(powerMessage), "Power: No battery");
+        snprintf(text->power, sizeof(text->power), "Power: No battery");
     }
     else if (isPSPGo()) {
         if (globals.batteryLifePercent >= 60) {
@@ -55,120 +88,238 @@ void updateHudText(void) {
             batteryLevel = "Low";
         }
 
-        snprintf(powerMessage, sizeof(powerMessage), "Power: %s%s", batteryLevel,
+        snprintf(text->power, sizeof(text->power), "Power: %s%s", batteryLevel,
             globals.isBatteryCharging ? " (charging...)" : "");
     }
     else {
-        snprintf(powerMessage, sizeof(powerMessage), "Power: %u%% (%u mins)%s",
+        snprintf(text->power, sizeof(text->power), "Power: %u%% (%u mins)%s",
             globals.batteryLifePercent, globals.batteryLifeTime,
             globals.isBatteryCharging ? " (charging...)" : "");
     }
 
-    snprintf(memoryMessage, sizeof(memoryMessage), "RAM: %u/%u MB", globals.usedMemory,
+    snprintf(text->memory, sizeof(text->memory), "RAM: %u/%u MB", globals.usedMemory,
         globals.totalMemory);
-    snprintf(fpsMessage, sizeof(fpsMessage), "FPS: %u", globals.fps);
+    snprintf(text->fps, sizeof(text->fps), "FPS: %u", globals.fps);
+    publishHudText(text);
 }
 
-void printCpuIndicators(const BlitSurface *surface, GuiComponent cpu) {
-    blit_string(surface, cpu.x, cpu.y, cpuMessage, FG_COLOR, BG_COLOR);
+static int makeBlitSurface(BlitSurface *surface, void *base, int stride, int pixelFormat) {
+    if (surface == NULL || base == NULL || stride < HUD_SCREEN_WIDTH || !isSupportedPixelFormat(pixelFormat)) {
+        return 0;
+    }
+
+    surface->base = base;
+    surface->stride = stride;
+    surface->width = HUD_SCREEN_WIDTH;
+    surface->height = HUD_SCREEN_HEIGHT;
+    surface->pixelFormat = pixelFormat;
+    return 1;
 }
 
-void printPowerIndicators(const BlitSurface *surface, GuiComponent power) {
-    blit_string(surface, power.x, power.y, powerMessage, FG_COLOR, BG_COLOR);
+static int isSupportedPixelFormat(int pixelFormat) {
+    return pixelFormat == PSP_DISPLAY_PIXEL_FORMAT_565 || pixelFormat == PSP_DISPLAY_PIXEL_FORMAT_5551
+        || pixelFormat == PSP_DISPLAY_PIXEL_FORMAT_4444 || pixelFormat == PSP_DISPLAY_PIXEL_FORMAT_8888;
 }
 
-void printMemoryUsage(const BlitSurface *surface, GuiComponent memory) {
-    blit_string(surface, memory.x, memory.y, memoryMessage, FG_COLOR, BG_COLOR);
+static int surfacesMatch(const BlitSurface *first, const BlitSurface *second) {
+    return first->base == second->base && first->stride == second->stride && first->pixelFormat == second->pixelFormat;
 }
 
-void printFps(const BlitSurface *surface, GuiComponent fps) {
-    blit_string(surface, fps.x, fps.y, fpsMessage, FG_COLOR, BG_COLOR);
-}
+static void drawFallbackSurfaces(void) {
+    void *currentBase;
+    void *nextBase;
+    int currentStride;
+    int nextStride;
+    int currentPixelFormat;
+    int nextPixelFormat;
+    BlitSurface current;
+    BlitSurface next;
+    int haveCurrent = 0;
 
-void setPositions(GuiComponent* cpu, GuiComponent* power, GuiComponent* memory,
-    GuiComponent* fps) {
-    switch (globals.guiPosition) {
-        case TOP_RIGHT:
-            cpu->x = power->x = memory->x = fps->x = W_MAX;
-            cpu->y = 0;
-            power->y = 1;
-            memory->y = 2;
-            fps->y = 3;
-            break;
-        case BOTTOM_LEFT:
-            cpu->x = power->x = memory->x = fps->x = 0;
-            cpu->y = H_MAX - 3;
-            power->y = H_MAX - 2;
-            memory->y = H_MAX - 1;
-            fps->y = H_MAX;
-            break;
-        case BOTTOM_RIGHT:
-            cpu->x = power->x = memory->x = fps->x = W_MAX;
-            cpu->y = H_MAX - 3;
-            power->y = H_MAX - 2;
-            memory->y = H_MAX - 1;
-            fps->y = H_MAX;
-            break;
-        case MID_LEFT:
-            cpu->x = power->x = memory->x = fps->x = 0;
-            cpu->y = H_MAX/2 - 3;
-            power->y = H_MAX/2 - 2;
-            memory->y = H_MAX/2 - 1;
-            fps->y = H_MAX/2;
-            break;
-        case MID_RIGHT:
-            cpu->x = power->x = memory->x = fps->x = W_MAX;
-            cpu->y = H_MAX/2 - 3;
-            power->y = H_MAX/2 - 2;
-            memory->y = H_MAX/2 - 1;
-            fps->y = H_MAX/2;
-            break;
-        case MID_TOP:
-            cpu->x = power->x = memory->x = fps->x = W_MAX/2;
-            cpu->y = 0;
-            power->y = 1;
-            memory->y = 2;
-            fps->y = 3;
-            break;
-        case MID_BOTTOM:
-            cpu->x = power->x = memory->x = fps->x = W_MAX/2;
-            cpu->y = H_MAX - 3;
-            power->y = H_MAX - 2;
-            memory->y = H_MAX - 1;
-            fps->y = H_MAX;
-            break;
-        case CENTER:
-            cpu->x = power->x = memory->x = fps->x = W_MAX/2;
-            cpu->y = H_MAX/2 - 3;
-            power->y = H_MAX/2 - 2;
-            memory->y = H_MAX/2 - 1;
-            fps->y = H_MAX/2;
-            break;
-        case TOP_LEFT: default:
-            cpu->x = power->x = memory->x = fps->x = 0;
-            cpu->y = 0;
-            power->y = 1;
-            memory->y = 2;
-            fps->y = 3;
-            break;
+    if (sceDisplayGetFrameBuf(&currentBase, &currentStride, &currentPixelFormat, PSP_DISPLAY_SETBUF_IMMEDIATE) >= 0
+        && makeBlitSurface(&current, currentBase, currentStride, currentPixelFormat)) {
+        drawHud(&current);
+        haveCurrent = 1;
+    }
+
+    if (sceDisplayGetFrameBuf(&nextBase, &nextStride, &nextPixelFormat, PSP_DISPLAY_SETBUF_NEXTFRAME) >= 0
+        && makeBlitSurface(&next, nextBase, nextStride, nextPixelFormat) && (!haveCurrent || !surfacesMatch(&current, &next))) {
+        drawHud(&next);
     }
 }
 
-static void drawHud(const BlitSurface *surface) {
-    GuiComponent cpu, power, memory, fps;
+static HudText *acquireHudText(void) {
+    int intr = sceKernelCpuSuspendIntr();
+    HudText *text = &hudText[publishedHudText];
 
-    setPositions(&cpu, &power, &memory, &fps);
-    printCpuIndicators(surface, cpu);
-    printPowerIndicators(surface, power);
-    printMemoryUsage(surface, memory);
-    printFps(surface, fps);
+    text->readers++;
+    sceKernelCpuResumeIntr(intr);
+    return text;
+}
+
+static void releaseHudText(HudText *text) {
+    int intr;
+
+    if (text == NULL) {
+        return;
+    }
+
+    intr = sceKernelCpuSuspendIntr();
+    if (text->readers > 0) {
+        text->readers--;
+    }
+    sceKernelCpuResumeIntr(intr);
+}
+
+static HudText *reserveHudText(void) {
+    int index;
+    int intr = sceKernelCpuSuspendIntr();
+    HudText *text = NULL;
+
+    for (index = 0; index < HUD_TEXT_SLOTS; index++) {
+        if (index != publishedHudText && hudText[index].readers == 0 && hudText[index].writing == 0) {
+            hudText[index].writing = 1;
+            text = &hudText[index];
+            break;
+        }
+    }
+    sceKernelCpuResumeIntr(intr);
+    return text;
+}
+
+static void publishHudText(HudText *text) {
+    int index;
+    int intr;
+
+    if (text == NULL) {
+        return;
+    }
+
+    index = text - hudText;
+    if (index < 0 || index >= HUD_TEXT_SLOTS) {
+        return;
+    }
+
+    intr = sceKernelCpuSuspendIntr();
+    publishedHudText = (u8)index;
+    text->writing = 0;
+    sceKernelCpuResumeIntr(intr);
+}
+
+static int getHorizontalPosition(int alignment, int columns, const char *message) {
+    int length = strlen(message);
+
+    if (length >= columns) {
+        return 0;
+    }
+    if (alignment == 2) {
+        return columns - length;
+    }
+    if (alignment == 1) {
+        return (columns - length) / 2;
+    }
+    return 0;
+}
+
+static void setPositions(const BlitSurface *surface, const HudText *text, GuiComponent *cpu, GuiComponent *power, GuiComponent *memory,
+    GuiComponent *fps) {
+    int alignment = 0;
+    int firstRow = 0;
+    int lastRow = surface->height / 8 - 1;
+    int columns = (surface->width - 1) / 7;
+
+    switch (globals.guiPosition) {
+        case TOP_RIGHT:
+            alignment = 2;
+            break;
+        case BOTTOM_LEFT:
+            firstRow = lastRow - 3;
+            break;
+        case BOTTOM_RIGHT:
+            alignment = 2;
+            firstRow = lastRow - 3;
+            break;
+        case MID_LEFT:
+            firstRow = lastRow / 2 - 3;
+            break;
+        case MID_RIGHT:
+            alignment = 2;
+            firstRow = lastRow / 2 - 3;
+            break;
+        case MID_TOP:
+            alignment = 1;
+            break;
+        case MID_BOTTOM:
+            alignment = 1;
+            firstRow = lastRow - 3;
+            break;
+        case CENTER:
+            alignment = 1;
+            firstRow = lastRow / 2 - 3;
+            break;
+        case TOP_LEFT:
+        default:
+            break;
+    }
+
+    cpu->x = getHorizontalPosition(alignment, columns, text->cpu);
+    power->x = getHorizontalPosition(alignment, columns, text->power);
+    memory->x = getHorizontalPosition(alignment, columns, text->memory);
+    fps->x = getHorizontalPosition(alignment, columns, text->fps);
+    cpu->y = firstRow;
+    power->y = firstRow + 1;
+    memory->y = firstRow + 2;
+    fps->y = firstRow + 3;
+}
+
+static void drawHud(const BlitSurface *surface) {
+    GuiComponent cpu;
+    GuiComponent power;
+    GuiComponent memory;
+    GuiComponent fps;
+    HudText *text;
+
+    if (surface == NULL || surface->width < HUD_SCREEN_WIDTH || surface->height < HUD_SCREEN_HEIGHT) {
+        return;
+    }
+
+    text = acquireHudText();
+    setPositions(surface, text, &cpu, &power, &memory, &fps);
+    blit_string(surface, cpu.x, cpu.y, text->cpu, FG_COLOR, BG_COLOR);
+    blit_string(surface, power.x, power.y, text->power, FG_COLOR, BG_COLOR);
+    blit_string(surface, memory.x, memory.y, text->memory, FG_COLOR, BG_COLOR);
+    blit_string(surface, fps.x, fps.y, text->fps, FG_COLOR, BG_COLOR);
+    releaseHudText(text);
 }
 
 int guiThread(unsigned int args, void* argp) {
-    sceKernelDelayThread(ONE_SECOND);
+    u32 lastPresentation;
+    u32 inactiveVblanks = 0;
 
-    globals.show = 1;
-    globals.guiPosition = 0;
+    lastPresentation = presentationSequence;
+
+    while (globals.active) {
+        sceDisplayWaitVblankStart();
+
+        if (!globals.show) {
+            lastPresentation = presentationSequence;
+            inactiveVblanks = 0;
+            continue;
+        }
+
+        if (presentationSequence != lastPresentation) {
+            lastPresentation = presentationSequence;
+            inactiveVblanks = 0;
+            continue;
+        }
+
+        if (inactiveVblanks < HUD_FALLBACK_VBLANKS) {
+            inactiveVblanks++;
+        }
+        if (inactiveVblanks >= HUD_FALLBACK_VBLANKS) {
+            drawFallbackSurfaces();
+        }
+    }
 
     sceKernelExitDeleteThread(0);
     return 0;
@@ -180,7 +331,7 @@ void executeGuiThread(SceSize args, void* argp) {
         (unsigned int*)&_sceDisplaySetFrameBufferInternal);
 
     int thid = sceKernelCreateThread("missyhud_gui_thread", guiThread, 0x10,
-        0x200, 0, NULL);
+        0x800, 0, NULL);
 
     if (thid >= 0) {
         sceKernelStartThread(thid, args, argp);

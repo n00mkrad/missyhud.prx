@@ -19,6 +19,8 @@ struct Globals globals;
 
 int module_start(SceSize args, void *argp) {
     globals.active = 1;
+    globals.show = 1;
+    globals.guiPosition = TOP_LEFT;
 
     executeControlThreads(args, argp);
     executeWorkerThread(args, argp);
