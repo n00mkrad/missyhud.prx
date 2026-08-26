@@ -30,6 +30,7 @@ static u32 bg_col = 0, fg_col = 0xFFFFFFFF;
 static void* g_vram_base = (u32 *) 0x04000000;
 static int g_vram_offset = 0;
 static int g_vram_mode = PSP_DISPLAY_PIXEL_FORMAT_8888;
+static int g_vram_line_size = PSP_LINE_SIZE;
 static int init = 0;
 
 extern u8 msx[];
@@ -62,9 +63,10 @@ int blit_string(int sx,int sy,const char *msg,int fg_col,int bg_col)
     sceDisplayGetMode(&unk, &pwidth, &pheight);
     sceDisplayGetFrameBuf((void*)&vram32, &bufferwidth, &pixelformat, unk);
 
-    if((bufferwidth == 0) || (vram32 == 0))
+    if((bufferwidth < PSP_SCREEN_WIDTH) || ((bufferwidth & (bufferwidth - 1)) != 0) || (vram32 == 0))
         return 0;
 
+    g_vram_line_size = bufferwidth; // Use the display-reported row pitch for character addressing.
     init = 1;
     pspDebugScreenSetColorMode(pixelformat);
     pspDebugScreenSetOffset(0);
@@ -184,7 +186,7 @@ static void debug_put_char_32(int x, int y, u32 color, u32 bgc, u8 ch)
 
    vram = g_vram_base;
    vram += (g_vram_offset >> 2) + x;
-   vram += (y * PSP_LINE_SIZE);
+   vram += (y * g_vram_line_size);
    
    font = &msx[ (int)ch * 8];
    for (i=l=0; i < 8; i++, l+= 8, font++)
@@ -199,7 +201,7 @@ static void debug_put_char_32(int x, int y, u32 color, u32 bgc, u8 ch)
 
           *vram_ptr++ = pixel; 
     }
-      vram += PSP_LINE_SIZE;
+      vram += g_vram_line_size;
    }
 }
 
@@ -218,7 +220,7 @@ static void debug_put_char_16(int x, int y, u16 color, u16 bgc, u8 ch)
 
    vram = g_vram_base;
    vram += (g_vram_offset >> 1) + x;
-   vram += (y * PSP_LINE_SIZE);
+   vram += (y * g_vram_line_size);
    
    font = &msx[ (int)ch * 8];
    for (i=l=0; i < 8; i++, l+= 8, font++)
@@ -233,7 +235,7 @@ static void debug_put_char_16(int x, int y, u16 color, u16 bgc, u8 ch)
 
           *vram_ptr++ = pixel; 
     }
-      vram += PSP_LINE_SIZE;
+      vram += g_vram_line_size;
    }
 }
 

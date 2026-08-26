@@ -36,6 +36,7 @@ void printPowerIndicators(GuiComponent power) {
     }
     else {
         char batteryLifePercentBuffer[18];
+        char powerMessage[40]; // Format the full line in one bounded buffer to avoid stack overwrites.
 
         if (isPSPGo()) {
             if (globals.batteryLifePercent >= 60) {
@@ -49,21 +50,19 @@ void printPowerIndicators(GuiComponent power) {
             }
         }
         else {
-            sprintf(batteryLifePercentBuffer, "%u%% (%u mins)",
+            snprintf(batteryLifePercentBuffer, sizeof(batteryLifePercentBuffer), "%u%% (%u mins)",
                 globals.batteryLifePercent, globals.batteryLifeTime);
         }
 
         if (globals.isBatteryCharging) {
-            char percentMsgCharging[22];
-            sprintf(percentMsgCharging, "Power: %s (charging...)",
+            snprintf(powerMessage, sizeof(powerMessage), "Power: %s (charging...)",
                 batteryLifePercentBuffer);
-            blit_string(power.x, power.y, percentMsgCharging, FG_COLOR,
+            blit_string(power.x, power.y, powerMessage, FG_COLOR,
                 BG_COLOR);
         }
         else {
-            char percentMsgMinutes[8];
-            sprintf(percentMsgMinutes, "Power: %s", batteryLifePercentBuffer);
-            blit_string(power.x, power.y, percentMsgMinutes, FG_COLOR,
+            snprintf(powerMessage, sizeof(powerMessage), "Power: %s", batteryLifePercentBuffer);
+            blit_string(power.x, power.y, powerMessage, FG_COLOR,
                 BG_COLOR);
         }
     }
